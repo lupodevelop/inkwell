@@ -1,0 +1,14 @@
+[package]
+name = "inkwell-chat"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Model-agnostic multi-turn chat session driver: turn history, prompt templating, stop-token handling — the caller supplies one closure that runs a single embed/forward/logits/sample step"
+
+[dependencies]
+inkwell-core = { path = "../inkwell-core" }
+
+[lints]
+workspace = true

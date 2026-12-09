@@ -1,0 +1,34 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/inkwell-bytes",
+    "crates/inkwell-core",
+    "crates/inkwell-gguf",
+    "crates/inkwell-backend-cpu",
+    "crates/inkwell-backend-metal",
+    "crates/inkwell-backend-cuda",
+    "crates/inkwell-backend-rocm",
+    "crates/inkwell-model-inkling",
+    "crates/inkwell-model-northmini",
+    "crates/inkwell-tokenizer-bpe",
+    "crates/inkwell-chat",
+    "crates/inkwell-telemetry",
+    "crates/inkwell-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.86"
+license = "Apache-2.0"
+authors = ["Inkwell contributors"]
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+
+[profile.release]
+lto = true

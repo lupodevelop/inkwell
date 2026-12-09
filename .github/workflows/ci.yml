@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The real target. macos-26 is arm64 Apple Silicon, so the Metal backend
+  # compiles and its non-ignored tests run. The `--ignored` suites are NOT run
+  # here: they need model files (9.8 GB North-Mini, 75 GB Inkling) and a
+  # GPU-stability environment this runner cannot provide. Run them locally
+  # with `scripts/metal-suite.sh`.
+  macos:
+    name: macOS (Apple Silicon, Metal)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo registry and target
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace
+
+      - name: Documentation
+        run: cargo doc --workspace --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+      - name: Release build of the CLI
+        run: cargo build --release -p inkwell-cli
+
+  # Cheap portability guard: these four crates carry no Metal, no Objective-C
+  # and no CUDA, and must keep building on a non-Apple host. If this job
+  # starts failing, something platform-specific leaked into the portable core.
+  portable:
+    name: Portable crates (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry and target
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-portable-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-portable-
+
+      - name: Check portable crates
+        run: >
+          cargo check
+          -p inkwell-core
+          -p inkwell-gguf
+          -p inkwell-bytes
+          -p inkwell-telemetry
+
+  # Keeps the `rust-version` declared in Cargo.toml honest.
+  msrv:
+    name: Minimum Rust version
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read rust-version from Cargo.toml
+        id: msrv
+        run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+
+      - name: Check
+        run: cargo check --workspace --all-targets

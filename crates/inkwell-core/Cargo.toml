@@ -1,0 +1,19 @@
+[package]
+name = "inkwell-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Model-agnostic MoE inference engine core: memory manager, router, and the ModelArchitecture/ComputeBackend traits"
+
+[dependencies]
+inkwell-bytes = { path = "../inkwell-bytes" }
+inkwell-gguf = { path = "../inkwell-gguf" }
+inkwell-telemetry = { path = "../inkwell-telemetry" }
+skeg-hull = "0.1"
+skeg-platform = "0.1"
+thiserror = "2"
+
+[lints]
+workspace = true

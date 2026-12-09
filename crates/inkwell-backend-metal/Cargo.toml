@@ -1,0 +1,28 @@
+[package]
+name = "inkwell-backend-metal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Metal ComputeBackend for Inkwell — tiled simdgroup_matrix GEMM, GEMV fallback"
+
+[dependencies]
+block2 = "0.6"
+inkwell-core = { path = "../inkwell-core" }
+inkwell-gguf = { path = "../inkwell-gguf" }
+inkwell-telemetry = { path = "../inkwell-telemetry" }
+objc2 = "0.6"
+objc2-foundation = "0.3"
+# "block2": needed for `newBufferWithBytesNoCopy` (zero-copy expert-buffer
+# registration, see `gpu::Gpu::register_no_copy`) — its `deallocator` parameter's type is
+# `Option<&block2::DynBlock<...>>` even though we always pass `None`
+# (Rust keeps ownership of the backing memory, see that function's doc
+# comment on why). Not in objc2-metal's default feature set.
+objc2-metal = { version = "0.3", features = ["block2"] }
+
+[dev-dependencies]
+inkwell-backend-cpu = { path = "../inkwell-backend-cpu" }
+
+[lints]
+workspace = true

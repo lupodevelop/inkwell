@@ -1,0 +1,22 @@
+[package]
+name = "inkwell-model-northmini"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "ModelArchitecture implementation for CohereLabs North-Mini-Code-1.0 (cohere2moe) — feasibility target for M1 16GB before attempting Inkling-Small"
+
+[dependencies]
+inkwell-core = { path = "../inkwell-core" }
+inkwell-gguf = { path = "../inkwell-gguf" }
+inkwell-telemetry = { path = "../inkwell-telemetry" }
+inkwell-chat = { path = "../inkwell-chat" }
+
+[dev-dependencies]
+inkwell-backend-cpu = { path = "../inkwell-backend-cpu" }
+inkwell-backend-metal = { path = "../inkwell-backend-metal" }
+inkwell-tokenizer-bpe = { path = "../inkwell-tokenizer-bpe" }
+
+[lints]
+workspace = true

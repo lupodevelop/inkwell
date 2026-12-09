@@ -1,0 +1,57 @@
+name: Bug report
+description: Something does not work as documented.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, exactly, and what happened.
+      placeholder: |
+        cargo run --release -p inkwell-cli
+        ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The full error message or output, as text. It is formatted as code automatically.
+      render: text
+  - type: dropdown
+    id: model
+    attributes:
+      label: Model
+      options:
+        - North-Mini-Code-1.0
+        - Inkling-Small
+        - None (build or test problem)
+    validations:
+      required: true
+  - type: input
+    id: model-file
+    attributes:
+      label: Model file
+      description: File name of the GGUF you used.
+      placeholder: North-Mini-Code-1.0-UD-IQ2_XXS.gguf
+  - type: input
+    id: machine
+    attributes:
+      label: Machine
+      description: Chip, RAM and macOS version.
+      placeholder: M1 Pro, 16 GB, macOS 26.1
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit
+      description: Output of `git rev-parse --short HEAD`.
+    validations:
+      required: true

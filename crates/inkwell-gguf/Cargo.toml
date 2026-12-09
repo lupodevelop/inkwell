@@ -1,0 +1,16 @@
+[package]
+name = "inkwell-gguf"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "GGUF header/metadata/tensor-info parser, written from scratch (no external gguf crate dependency)"
+
+[dependencies]
+inkwell-bytes = { path = "../inkwell-bytes" }
+inkwell-telemetry = { path = "../inkwell-telemetry" }
+thiserror = "2"
+
+[lints]
+workspace = true

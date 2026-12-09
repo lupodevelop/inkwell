@@ -1,0 +1,20 @@
+/target
+**/*.rs.bk
+Cargo.lock.bak
+.DS_Store
+/models
+
+# Saved REPL conversations (`/save <name>` -> sessions/<model>-<name>.iws).
+# Machine- and checkpoint-specific: a session file carries a model's KV cache
+# and only loads against the very model it was saved from.
+/sessions
+
+# Reference clones of projects we study for design ideas (DS4, colibri,
+# AirLLM) — kept locally for exploration, never vendored/committed.
+/references
+
+# Raw diagnostic log dumps from scripts/gpu_isolation.sh / gpu_stress.sh —
+# machine-specific, ephemeral, no long-term value. The scripts themselves
+# are committed; their output isn't.
+/scripts/gpu_isolation_results
+/scripts/gpu_stress_results

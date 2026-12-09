@@ -1,0 +1,175 @@
+--- inkling.c.orig
++++ inkling.c
+@@ -141,6 +141,26 @@
+ /* TOPP=p (0..1): top-p adattivo sui routed — tieni gli esperti fino al peso
+  * cumulato p. 0 = spento (default): tutti i topk, calcolo invariato. */
+ static float g_topp = 0.f;
++
++/* ---------- INK_DUMP: golden-vector instrumentation (inkwell fixture harness) ----------
++ * NOT part of colibri. Added by the inkwell repo to capture intermediate
++ * activations as JSON Lines. Set INK_DUMP=<path>. Run with OMP_NUM_THREADS=1:
++ * dvec() is called from inside an omp region in attention(). */
++static FILE *g_dump = NULL;
++static int   g_dstep = -1;
++static void dump_open(void) { const char *p = getenv("INK_DUMP"); if (p && *p) g_dump = fopen(p, "w"); }
++static void dvec(const char *tag, int layer, int idx, const float *v, int n) {
++    if (!g_dump) return;
++    fprintf(g_dump, "{\"step\":%d,\"layer\":%d,\"tag\":\"%s\",\"i\":%d,\"v\":[", g_dstep, layer, tag, idx);
++    for (int j = 0; j < n; j++) fprintf(g_dump, "%s%.9g", j ? "," : "", (double)v[j]);
++    fprintf(g_dump, "]}\n");
++}
++static void divec(const char *tag, int layer, int idx, const int *v, int n) {
++    if (!g_dump) return;
++    fprintf(g_dump, "{\"step\":%d,\"layer\":%d,\"tag\":\"%s\",\"i\":%d,\"v\":[", g_dstep, layer, tag, idx);
++    for (int j = 0; j < n; j++) fprintf(g_dump, "%s%d", j ? "," : "", v[j]);
++    fprintf(g_dump, "]}\n");
++}
+ 
+ /* y[S,O] = x[S,I] @ W^T, W row-major [O,I] */
+ static void matmul(float *y, const float *x, const float *W, int S, int I, int O) {
+@@ -966,14 +986,28 @@
+     matmul_w(k,  x, l->k, S, D, kvdim);
+     matmul_w(vv, x, l->v, S, D, kvdim);
+     matmul_w(rr, x, l->r, S, D, H*c->d_rel);
++    for (int s = 0; s < S; s++) {                                     /* INK_DUMP */
++        dvec("q_proj", li, s, q  + (int64_t)s*qdim,  qdim);
++        dvec("k_proj", li, s, k  + (int64_t)s*kvdim, kvdim);
++        dvec("v_proj", li, s, vv + (int64_t)s*kvdim, kvdim);
++        dvec("r_proj", li, s, rr + (int64_t)s*H*c->d_rel, H*c->d_rel);
++    }
+     /* short convs on K and V (sequence-wise, over the raw projections) */
+     sconv_apply(k,  S, kvdim, l->k_cw, m->cs[0][li], c->conv_k);
+     sconv_apply(vv, S, kvdim, l->v_cw, m->cs[1][li], c->conv_k);
++    for (int s = 0; s < S; s++) {                                     /* INK_DUMP */
++        dvec("k_sconv", li, s, k  + (int64_t)s*kvdim, kvdim);
++        dvec("v_sconv", li, s, vv + (int64_t)s*kvdim, kvdim);
++    }
+     /* per-head q/k rmsnorm (scaling below is 1/hd, not 1/sqrt(hd), because of this) */
+     for (int s = 0; s < S; s++) {
+         for (int h = 0; h < H;  h++) rmsnorm_row(q + (int64_t)s*qdim  + h*hd, q + (int64_t)s*qdim  + h*hd, l->qn, hd, c->eps);
+         for (int h = 0; h < KV; h++) rmsnorm_row(k + (int64_t)s*kvdim + h*hd, k + (int64_t)s*kvdim + h*hd, l->kn, hd, c->eps);
+     }
++    for (int s = 0; s < S; s++) {                                     /* INK_DUMP */
++        dvec("q_qknorm", li, s, q + (int64_t)s*qdim,  qdim);
++        dvec("k_qknorm", li, s, k + (int64_t)s*kvdim, kvdim);
++    }
+     /* append K,V to the cache */
+     for (int s = 0; s < S; s++) for (int h = 0; h < KV; h++) {
+         int t = pos0 + s;
+@@ -998,6 +1032,7 @@
+                     for (int d = 0; d < c->d_rel; d++) acc += rv[d] * l->relp[(int64_t)d*ext + e];
+                     rl[e] = acc;
+                 }
++                dvec("rl", li, h*S + s, rl, ext);                     /* INK_DUMP */
+                 /* tau: log-length scaling on global layers (f32, per query pos) */
+                 float tau = 1.f;
+                 if (!local && c->log_floor > 0) {
+@@ -1013,8 +1048,11 @@
+                     int dist = qpos - t;
+                     sc[t - t0] = tau * (acc*scale + (dist < ext ? rl[dist] : 0.f));
+                 }
++                dvec("tau", li, h*S + s, &tau, 1);                    /* INK_DUMP */
+                 int n = qpos - t0 + 1;
++                dvec("scores", li, h*S + s, sc, n);                   /* INK_DUMP (pre-softmax) */
+                 softmax_row(sc, n);
++                dvec("attn_probs", li, h*S + s, sc, n);               /* INK_DUMP */
+                 float *cx = ctx + (int64_t)s*qdim + h*hd;
+                 for (int d = 0; d < hd; d++) cx[d] = 0.f;
+                 const float *Vh = m->V[li] + ((int64_t)(h/group)*m->max_t)*hd;
+@@ -1028,6 +1066,10 @@
+         free(rl); free(sc);
+     }
+     matmul_w(out, ctx, l->o, S, qdim, D);
++    for (int s = 0; s < S; s++) {                                     /* INK_DUMP */
++        dvec("attn_ctx",  li, s, ctx + (int64_t)s*qdim, qdim);
++        dvec("attn_oproj", li, s, out + (int64_t)s*D, D);
++    }
+     free(q); free(k); free(vv); free(rr); free(ctx);
+ }
+ 
+@@ -1076,12 +1118,21 @@
+             }
+             si[kk] = best;
+         }
++        if (g_dump) {                                                 /* INK_DUMP */
++            float *ch = malloc((size_t)E*sizeof(float));
++            for (int e = 0; e < E; e++) ch[e] = sigmoidf(lg[e]) + l->rbias[e];
++            dvec("router_logits", layer, s, lg, ET);
++            dvec("router_choice", layer, s, ch, E);
++            divec("router_idx",   layer, s, si, K);
++            free(ch);
++        }
+         /* combine weights: sigmoids of the raw logits of (topK routed + shared),
+          * normalized to sum 1 over all K+ns, x route_scale x gate.global_scale */
+         float *w = wgt + (int64_t)s*(K+ns); float sum = 0.f;
+         for (int kk = 0; kk < K; kk++)  { w[kk]   = sigmoidf(lg[si[kk]]); sum += w[kk]; }
+         for (int j = 0; j < ns; j++)    { w[K+j]  = sigmoidf(lg[E+j]);    sum += w[K+j]; }
+         for (int kk = 0; kk < K+ns; kk++) w[kk] *= c->route_scale * l->rgs / sum;
++        dvec("router_w", layer, s, w, K+ns);                          /* INK_DUMP */
+         /* TOPP: tieni i routed fino al peso cumulato p, scarta la coda. Stessa
+          * semantica di colibri.c (g_topp) e kimi_k3.c (K3_TOPP): NON rinormalizza,
+          * il peso scartato semplicemente non contribuisce. E' una leva di QUALITA'
+@@ -1176,6 +1227,7 @@
+         }
+         m->t_expert += now_s() - te;
+     }
++    for (int s = 0; s < S; s++) dvec("moe_routed", layer, s, out + (int64_t)s*D, D);  /* INK_DUMP */
+     /* shared experts: una volta per token, fuori dai giri (non usano la cache) */
+     for (int s = 0; s < S; s++) {
+         const float *xs = x + (int64_t)s*D;
+@@ -1202,24 +1254,35 @@
+ static float *step(Model *m, const int *ids, int S, int pos0, int *tf_out) {
+     Cfg *c = &m->c; int D = c->hidden;
+     float *x = falloc((int64_t)S*D);
++    g_dstep++;                                                        /* INK_DUMP */
++    divec("token_ids", -1, 0, ids, S);                                /* INK_DUMP */
+     for (int s = 0; s < S; s++) {
+         wt_row_f32(m->embed, (int64_t)ids[s]*D, x + (int64_t)s*D, D);
++        dvec("embed_raw", -1, s, x + (int64_t)s*D, D);                /* INK_DUMP */
+         if (m->embed_norm) rmsnorm_row(x + (int64_t)s*D, x + (int64_t)s*D, m->embed_norm, D, c->eps);
++        dvec("embed_out", -1, s, x + (int64_t)s*D, D);                /* INK_DUMP */
+     }
+     float *nrm = falloc((int64_t)S*D), *tmp = falloc((int64_t)S*D);
+     for (int i = 0; i < c->n_layers; i++) {
+         Layer *l = &m->L[i];
+         for (int s = 0; s < S; s++) rmsnorm_row(nrm + (int64_t)s*D, x + (int64_t)s*D, l->in_ln, D, c->eps);
++        for (int s = 0; s < S; s++) dvec("attn_norm", i, s, nrm + (int64_t)s*D, D);      /* INK_DUMP */
+         double ta = now_s();
+         attention(m, l, i, nrm, S, pos0, tmp);
+         m->t_attn += now_s() - ta;
+         sconv_apply(tmp, S, D, l->a_cw, m->cs[2][i], c->conv_k);
++        for (int s = 0; s < S; s++) dvec("attn_sconv", i, s, tmp + (int64_t)s*D, D);     /* INK_DUMP */
+         for (int64_t j = 0; j < (int64_t)S*D; j++) x[j] += tmp[j];
++        for (int s = 0; s < S; s++) dvec("x_after_attn", i, s, x + (int64_t)s*D, D);     /* INK_DUMP */
+         for (int s = 0; s < S; s++) rmsnorm_row(nrm + (int64_t)s*D, x + (int64_t)s*D, l->post_ln, D, c->eps);
++        for (int s = 0; s < S; s++) dvec("ffn_norm", i, s, nrm + (int64_t)s*D, D);       /* INK_DUMP */
+         if (c->sparse[i]) moe(m, l, i, nrm, S, tmp);
+         else dense_mlp(m, l, nrm, S, tmp);
++        for (int s = 0; s < S; s++) dvec("ffn_out", i, s, tmp + (int64_t)s*D, D);        /* INK_DUMP */
+         sconv_apply(tmp, S, D, l->m_cw, m->cs[3][i], c->conv_k);
++        for (int s = 0; s < S; s++) dvec("mlp_sconv", i, s, tmp + (int64_t)s*D, D);      /* INK_DUMP */
+         for (int64_t j = 0; j < (int64_t)S*D; j++) x[j] += tmp[j];
++        for (int s = 0; s < S; s++) dvec("x_after_ffn", i, s, x + (int64_t)s*D, D);      /* INK_DUMP */
+     }
+     m->kv_len = pos0 + S;
+     float *last = falloc(D);
+@@ -1234,8 +1297,11 @@
+         }
+     }
+     rmsnorm_row(last, x + (int64_t)(S-1)*D, m->final_norm, D, c->eps);
++    dvec("final_norm", -1, S-1, last, D);                             /* INK_DUMP */
+     for (int d = 0; d < D; d++) last[d] /= c->mup;
++    dvec("final_mup", -1, S-1, last, D);                              /* INK_DUMP */
+     matmul_w(logit, last, m->lm_head, 1, D, c->unpad_vocab);
++    dvec("logits", -1, S-1, logit, c->unpad_vocab);                   /* INK_DUMP */
+     free(x); free(nrm); free(tmp); free(last);
+     return logit;
+ }
+@@ -1582,6 +1648,7 @@
+ #endif  /* !COLI_CUDA */
+     const char *snap = getenv("SNAP");
+     if (!snap) { fprintf(stderr, "set SNAP=<snapshot directory>\n"); return 1; }
++    dump_open();                                                      /* INK_DUMP */
+     g_topp = getenv("TOPP") ? (float)atof(getenv("TOPP")) : 0.f;
+     if (g_topp > 0.f && g_topp < 1.f)
+         fprintf(stderr, "[TOPP] %.2f: routed experts kept to cumulative weight — "

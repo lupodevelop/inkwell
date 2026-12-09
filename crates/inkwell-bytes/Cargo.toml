@@ -1,0 +1,18 @@
+[package]
+name = "inkwell-bytes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Page-aligned shared byte storage for zero-copy model weight streaming"
+
+[dependencies]
+page_size = "0.6"
+skeg-platform = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

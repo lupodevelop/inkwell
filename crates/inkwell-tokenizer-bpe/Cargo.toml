@@ -1,0 +1,18 @@
+[package]
+name = "inkwell-tokenizer-bpe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Byte-level BPE Tokenizer for Inkwell, built from any GGUF file's embedded vocab/merges (tokenizer.ggml.model = gpt2)"
+
+[dependencies]
+inkwell-core = { path = "../inkwell-core" }
+inkwell-gguf = { path = "../inkwell-gguf" }
+tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
+ahash = "0.8"
+thiserror = "2"
+
+[lints]
+workspace = true

@@ -1,0 +1,27 @@
+[package]
+name = "inkwell-model-inkling"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "ModelArchitecture implementation for Inkling-Small"
+
+[features]
+# Experimental expert-major prefill; decode remains on the fused token path.
+experimental-grouped-prefill = []
+
+[dependencies]
+inkwell-chat = { path = "../inkwell-chat" }
+inkwell-core = { path = "../inkwell-core" }
+inkwell-gguf = { path = "../inkwell-gguf" }
+inkwell-telemetry = { path = "../inkwell-telemetry" }
+
+[dev-dependencies]
+inkwell-backend-cpu = { path = "../inkwell-backend-cpu" }
+inkwell-backend-metal = { path = "../inkwell-backend-metal" }
+inkwell-tokenizer-bpe = { path = "../inkwell-tokenizer-bpe" }
+serde_json = "1"
+
+[lints]
+workspace = true

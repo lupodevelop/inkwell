@@ -1,0 +1,27 @@
+[package]
+name = "inkwell-backend-cuda"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "CUDA ComputeBackend for Inkwell — real GEMV kernel, untestable without a RunPod GPU"
+
+[dependencies]
+inkwell-core = { path = "../inkwell-core" }
+# `dynamic-loading` means this compiles without a CUDA toolkit installed
+# (dlopen's libcuda/libnvrtc at runtime instead of linking at build time) —
+# that's what makes `cargo build` succeed on a machine with no NVIDIA GPU.
+# The `cuda-12060` feature is a placeholder version pin: on a real CUDA
+# host, match this to the actual installed CUDA version (or
+# switch to `cuda-version-from-build-system` if building directly on a
+# machine with `nvcc` present).
+cudarc = { version = "0.19", default-features = false, features = [
+    "driver",
+    "nvrtc",
+    "dynamic-loading",
+    "cuda-12060",
+] }
+
+[lints]
+workspace = true

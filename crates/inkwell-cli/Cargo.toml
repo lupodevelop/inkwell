@@ -1,0 +1,62 @@
+[package]
+name = "inkwell-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Inkwell entry point: wires one model crate + one backend crate, chosen at compile time"
+
+[lib]
+name = "inkwell_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "inkwell-cli"
+path = "src/main.rs"
+
+[[bin]]
+name = "inkwell-server"
+path = "src/bin/server.rs"
+required-features = ["model-northmini"]
+
+[features]
+# Both models are compiled in by default and chosen at *runtime* with the
+# REPL's `/model` command. The single-model features still work
+# (`--no-default-features --features model-inkling`), which is what the
+# server binary and a slimmer build use.
+default = ["models-all"]
+experimental-grouped-prefill = ["model-inkling", "inkwell-model-inkling/experimental-grouped-prefill"]
+models-all = ["model-inkling", "model-northmini"]
+model-inkling = ["dep:inkwell-model-inkling", "dep:inkwell-tokenizer-bpe", "dep:inkwell-chat"]
+model-northmini = ["dep:inkwell-model-northmini", "dep:inkwell-tokenizer-bpe", "dep:inkwell-chat", "dep:tiny_http", "dep:serde", "dep:serde_json"]
+
+[dependencies]
+inkwell-core = { path = "../inkwell-core" }
+inkwell-gguf = { path = "../inkwell-gguf" }
+inkwell-model-inkling = { path = "../inkwell-model-inkling", optional = true }
+inkwell-model-northmini = { path = "../inkwell-model-northmini", optional = true }
+inkwell-tokenizer-bpe = { path = "../inkwell-tokenizer-bpe", optional = true }
+inkwell-chat = { path = "../inkwell-chat", optional = true }
+tiny_http = { version = "0.12", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+# The REPL's line editor (`src/repl_input.rs`): history, Ctrl-R search and the
+# slash-command menu. `default-features = false` on purpose — no sqlite
+# history, no system clipboard, no external printer, none of the vi/helix
+# modes: what is left is crossterm plus the small text crates around it.
+reedline = { version = "0.49.0", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+# Only for the SIGINT handler in `src/interrupt.rs` — Ctrl-C ends the
+# current generation instead of the process.
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+inkwell-backend-metal = { path = "../inkwell-backend-metal" }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+inkwell-backend-cuda = { path = "../inkwell-backend-cuda" }
+
+[lints]
+workspace = true
