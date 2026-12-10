@@ -484,6 +484,7 @@ version = "0.1.0"
 dependencies = [
  "cudarc",
  "inkwell-core",
+ "inkwell-gguf",
 ]
 
 [[package]]
@@ -534,6 +535,7 @@ dependencies = [
  "inkwell-gguf",
  "inkwell-model-inkling",
  "inkwell-model-northmini",
+ "inkwell-telemetry",
  "inkwell-tokenizer-bpe",
  "libc",
  "reedline",

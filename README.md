@@ -55,8 +55,9 @@ included.
 ## Status
 
 Metal on Apple Silicon is the supported backend. A CPU backend serves as the
-correctness reference. CUDA and ROCm backends are started but cannot run a
-model yet.
+correctness reference. The CUDA backend is experimental: it runs Inkling-Small
+with fused quantized GEMV kernels, but its output has not yet been checked
+against Metal. The ROCm backend is started but cannot run a model yet.
 
 ## License
 

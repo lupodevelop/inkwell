@@ -38,7 +38,9 @@ pub(crate) fn grouped_moe_ffn<B: ComputeBackend, W: InklingWeights, T: InklingTr
         let decisions: Vec<_> = chunk
             .chunks_exact(dim)
             .enumerate()
-            .map(|(row, x)| route_for_ffn(cfg, w, x, li, chunk_index * CHUNK_ROWS + row, trace))
+            .map(|(row, x)| {
+                route_for_ffn(cfg, w, x, li, chunk_index * CHUNK_ROWS + row, trace, None)
+            })
             .collect();
         let rows = decisions.len();
         // Preserve each token's routing order, independently of expert execution order.

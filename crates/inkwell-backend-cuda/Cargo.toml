@@ -5,10 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "CUDA ComputeBackend for Inkwell — real GEMV kernel, untestable without a RunPod GPU"
+description = "CUDA ComputeBackend for Inkwell"
 
 [dependencies]
 inkwell-core = { path = "../inkwell-core" }
+inkwell-gguf = { path = "../inkwell-gguf" }
 # `dynamic-loading` means this compiles without a CUDA toolkit installed
 # (dlopen's libcuda/libnvrtc at runtime instead of linking at build time) —
 # that's what makes `cargo build` succeed on a machine with no NVIDIA GPU.

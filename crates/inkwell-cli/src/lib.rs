@@ -22,7 +22,7 @@ pub mod stats;
 #[cfg(any(feature = "model-inkling", feature = "model-northmini"))]
 pub mod session_file;
 
-#[cfg(all(feature = "model-inkling", target_os = "macos"))]
+#[cfg(feature = "model-inkling")]
 pub mod inkling;
 
 /// North-Mini's session, and with it the REPL's `/model northmini` arm and

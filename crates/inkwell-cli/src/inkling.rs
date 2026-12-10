@@ -17,7 +17,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use inkwell_backend_metal::MetalBackend;
+#[cfg(not(target_os = "macos"))]
+use inkwell_backend_cuda::CudaBackend as Backend;
+#[cfg(target_os = "macos")]
+use inkwell_backend_metal::MetalBackend as Backend;
 use inkwell_chat::{ChatSession, StopReason};
 use inkwell_core::{ExpertGpuCache, Tokenizer as _};
 use inkwell_model_inkling::real::StreamingInkling;
@@ -86,7 +89,7 @@ impl InklingTrace for LayerProgress<'_> {
 /// [`InklingSession::shutdown`].
 pub struct InklingSession {
     model: StreamingInkling,
-    backend: MetalBackend,
+    backend: Backend,
     cache: ExpertGpuCache,
     state: InklingState,
     /// Owns the tokenizer, the turn history and the stop-token ids. Used for
@@ -143,20 +146,22 @@ impl InklingSession {
         let model = StreamingInkling::open(path).map_err(|e| io::Error::other(e.to_string()))?;
         let num_layers = model.config().num_layers;
 
-        // Inkling opts into the llama.cpp-derived GEMV kernels; the backend
-        // defaults to the bit-stable ones. Same policy, same env override,
-        // as `examples/real-token.rs` — the decision is per model, never a
-        // backend default.
-        let mut backend = MetalBackend::new();
+        // On Metal, Inkling opts into the llama.cpp-derived GEMV kernels; the
+        // backend defaults to the bit-stable ones. Same policy, same env
+        // override, as `examples/real-token.rs` — the decision is per model,
+        // never a backend default.
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut backend = Backend::new();
+        #[cfg(target_os = "macos")]
         backend
             .set_llamacpp_kernels(!std::env::var("INKWELL_LCPP_KERNELS").is_ok_and(|v| v == "0"));
 
-        #[cfg(feature = "experimental-grouped-prefill")]
+        #[cfg(all(feature = "experimental-grouped-prefill", target_os = "macos"))]
         backend.set_moe_command_graph(
             std::env::var("INKWELL_MOE_GRAPH").is_ok_and(|value| value == "1"),
         );
 
-        let mut cache = ExpertGpuCache::new(model.device_cache_budget_bytes());
+        let mut cache = ExpertGpuCache::new(model.device_cache_budget_bytes_for(&backend));
         model.declare_resident_weights(&mut cache);
         let state = model.new_state();
 
@@ -327,7 +332,7 @@ impl InklingSession {
     #[must_use]
     pub fn footprint_bytes(&self) -> (usize, usize, usize) {
         (
-            self.model.device_cache_budget_bytes(),
+            self.cache.budget_bytes(),
             self.model.resident_quant_bytes(),
             self.model.cpu_resident_f32_bytes(),
         )
@@ -341,7 +346,7 @@ impl InklingSession {
 
     /// Drops every GPU buffer this session's backend owns, by freeing the
     /// device cache's handles through it. Called before the session itself
-    /// is dropped; dropping `MetalBackend` would release them anyway, but
+    /// is dropped; dropping the backend would release them anyway, but
     /// doing it explicitly means a `/model` switch's RSS drop is visible
     /// before the next model starts allocating.
     pub fn shutdown(&mut self) {
@@ -536,6 +541,7 @@ impl InklingSession {
                 }
             },
         )?;
+        inkwell_telemetry::attrib::dump("turn");
 
         Ok(reply)
     }

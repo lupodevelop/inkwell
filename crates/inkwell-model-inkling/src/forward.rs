@@ -14,7 +14,7 @@ pub(super) use grouped_prefill::grouped_moe_ffn;
 
 use super::routing::{
     dump_route_line, measure_route_recall, predict_route, record_lookahead_recall, route_dump,
-    route_normed_with, sigmoid,
+    route_from_logits, route_normed_with, sigmoid,
 };
 
 /// One forward pass, shared by the fully-resident and the streaming paths.
@@ -591,7 +591,11 @@ pub(super) fn moe_ffn<B: ComputeBackend, W: InklingWeights, T: InklingTrace + ?S
     trace: &mut T,
 ) -> Result<Vec<f32>, GgufError> {
     let li = i32::try_from(layer).unwrap_or(-1);
-    let decision = route_for_ffn(cfg, w, x, li, token, trace);
+    let device_logits = {
+        let _span = inkwell_telemetry::attrib::span("router");
+        device_router_logits(w, backend, cache, layer, x)?
+    };
+    let decision = route_for_ffn(cfg, w, x, li, token, trace, device_logits.as_deref());
     moe_ffn_decision(
         cfg, weights, backend, cache, layer, x, token, trace, &decision,
     )
@@ -839,6 +843,43 @@ fn expert_body<B: ComputeBackend, W: InklingWeights>(
 }
 
 /// Keep routing arithmetic and trace tags identical across FFN schedules.
+/// The router's gate logits from the backend's
+/// [`ComputeBackend::matvec_exact`], or `None` where the backend has none and
+/// the host sums them. Bit-identical either way, so the routing decision is
+/// too. The router matrix is uploaded once per layer and kept in `cache` as a
+/// resident entry, never evicted.
+fn device_router_logits<B: ComputeBackend>(
+    w: &LayerWeights,
+    backend: &mut B,
+    cache: &mut ExpertGpuCache,
+    layer: usize,
+    x: &[f32],
+) -> Result<Option<Vec<f32>>, GgufError> {
+    if !backend.matvec_exact_enabled() {
+        return Ok(None);
+    }
+    let to_io = |e: inkwell_core::BackendError| GgufError::Io(std::io::Error::other(e.to_string()));
+    // `usize::MAX` keeps the key clear of every real tensor slice.
+    let key = (format!("blk.{layer}.ffn_gate_inp.weight"), usize::MAX);
+    let handle = if let Some(handle) = cache.get(&key) {
+        handle
+    } else {
+        let bytes: Vec<u8> = w.router.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let element_count = u64::try_from(w.router.len()).unwrap_or(u64::MAX);
+        cache.mark_resident([key.clone()]);
+        cache
+            .insert(
+                backend,
+                &key,
+                inkwell_gguf::GgmlType::F32,
+                &bytes,
+                element_count,
+            )
+            .map_err(to_io)?
+    };
+    backend.matvec_exact(handle, x).map(Some).map_err(to_io)
+}
+
 fn route_for_ffn<T: InklingTrace + ?Sized>(
     cfg: &InklingConfig,
     w: &LayerWeights,
@@ -846,6 +887,7 @@ fn route_for_ffn<T: InklingTrace + ?Sized>(
     li: i32,
     token: usize,
     trace: &mut T,
+    device_logits: Option<&[f32]>,
 ) -> RoutingDecision {
     let d = cfg.hidden_dim;
     if trace.wants_router_detail() {
@@ -866,7 +908,9 @@ fn route_for_ffn<T: InklingTrace + ?Sized>(
         trace.record(li, "router_choice", token, &choice);
     }
 
-    let decision = {
+    let decision = if let Some(logits) = device_logits {
+        route_from_logits(cfg, &w.router_bias, w.gscale, logits)
+    } else {
         let _span = inkwell_telemetry::attrib::span("router");
         route_normed_with(cfg, w, x)
     };

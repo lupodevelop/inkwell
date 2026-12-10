@@ -128,6 +128,40 @@ pub trait ComputeBackend: Send {
     /// `input.len()`.
     fn matvec(&self, weights: DeviceHandle, input: &[f32]) -> Result<Vec<f32>, BackendError>;
 
+    /// Free bytes in a device memory pool separate from host RAM (CUDA
+    /// VRAM), for sizing device-side caches. `None` on unified memory, where
+    /// host-RAM rules already cover the device.
+    fn device_memory_free(&self) -> Option<usize> {
+        None
+    }
+
+    /// Whether [`Self::matvec_exact`] is implemented. A caller checks this
+    /// before uploading weights only that method would read.
+    fn matvec_exact_enabled(&self) -> bool {
+        false
+    }
+
+    /// [`Self::matvec`] over an `f32` buffer from [`Self::upload`], with
+    /// every output bit-identical to the host's sequential sum
+    /// `input.iter().zip(row).map(|(a, b)| a * b).sum::<f32>()`: unfused
+    /// products, added left to right. For outputs where reassociation is not
+    /// acceptable, such as a `MoE` router, whose top-k pick can flip on the
+    /// last bit of a logit.
+    ///
+    /// # Errors
+    ///
+    /// The default returns `BackendError::Unavailable`; the caller computes
+    /// the sum on the host instead.
+    fn matvec_exact(
+        &self,
+        _weights: DeviceHandle,
+        _input: &[f32],
+    ) -> Result<Vec<f32>, BackendError> {
+        Err(BackendError::Unavailable(
+            "exact matvec is not implemented by this backend",
+        ))
+    }
+
     /// Batched [`Self::matvec`]: `input` is `[rows, k_dim]` row-major,
     /// returns `[rows, N]` row-major.
     ///

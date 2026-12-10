@@ -28,7 +28,7 @@ required-features = ["model-northmini"]
 default = ["models-all"]
 experimental-grouped-prefill = ["model-inkling", "inkwell-model-inkling/experimental-grouped-prefill"]
 models-all = ["model-inkling", "model-northmini"]
-model-inkling = ["dep:inkwell-model-inkling", "dep:inkwell-tokenizer-bpe", "dep:inkwell-chat"]
+model-inkling = ["dep:inkwell-model-inkling", "dep:inkwell-tokenizer-bpe", "dep:inkwell-chat", "dep:inkwell-telemetry"]
 model-northmini = ["dep:inkwell-model-northmini", "dep:inkwell-tokenizer-bpe", "dep:inkwell-chat", "dep:tiny_http", "dep:serde", "dep:serde_json"]
 
 [dependencies]
@@ -38,6 +38,7 @@ inkwell-model-inkling = { path = "../inkwell-model-inkling", optional = true }
 inkwell-model-northmini = { path = "../inkwell-model-northmini", optional = true }
 inkwell-tokenizer-bpe = { path = "../inkwell-tokenizer-bpe", optional = true }
 inkwell-chat = { path = "../inkwell-chat", optional = true }
+inkwell-telemetry = { path = "../inkwell-telemetry", optional = true }
 tiny_http = { version = "0.12", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }

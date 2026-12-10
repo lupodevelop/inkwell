@@ -79,12 +79,9 @@ pub(crate) fn route_normed_params(
     normed: &[f32],
 ) -> RoutingDecision {
     let d = cfg.hidden_dim;
-    let e_n = cfg.num_experts;
-    let ns = cfg.shared_experts;
-
     // The gate is `E + n_shared` wide; rows past `E` are the shared
     // experts' own logits out of the same matrix.
-    let logits: Vec<f32> = (0..e_n + ns)
+    let logits: Vec<f32> = (0..cfg.num_experts + cfg.shared_experts)
         .map(|e| {
             let row = &w.router[e * d..(e + 1) * d];
             // Sequential sum on purpose: reassociating float addition
@@ -93,9 +90,22 @@ pub(crate) fn route_normed_params(
             normed.iter().zip(row).map(|(a, b)| a * b).sum()
         })
         .collect();
+    route_from_logits(cfg, &w.router_bias, w.gscale, &logits)
+}
 
+/// The routing rule over already computed gate logits (`E + n_shared` of
+/// them). Shared by the host sum above and by a backend's
+/// `matvec_exact`, which produces the same logits bit for bit.
+pub(crate) fn route_from_logits(
+    cfg: &InklingConfig,
+    router_bias: &[f32],
+    gscale: f32,
+    logits: &[f32],
+) -> RoutingDecision {
+    let e_n = cfg.num_experts;
+    let ns = cfg.shared_experts;
     let choice: Vec<f32> = (0..e_n)
-        .map(|e| sigmoid(logits[e]) + w.router_bias[e])
+        .map(|e| sigmoid(logits[e]) + router_bias[e])
         .collect();
     let mut order: Vec<usize> = (0..e_n).collect();
     // Stable sort, so equal scores keep ascending expert order — the same
@@ -108,7 +118,7 @@ pub(crate) fn route_normed_params(
     let mut weights: Vec<f32> = picked.iter().map(|&e| sigmoid(logits[e])).collect();
     weights.extend((0..ns).map(|j| sigmoid(logits[e_n + j])));
     let sum: f32 = weights.iter().sum();
-    let scale = cfg.expert_weights_scale * w.gscale / sum;
+    let scale = cfg.expert_weights_scale * gscale / sum;
     for x in &mut weights {
         *x *= scale;
     }

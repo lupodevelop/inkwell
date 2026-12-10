@@ -214,6 +214,13 @@ pub fn resident_top_level_norm_names() -> [&'static str; 2] {
 /// its packed size. The remaining caveat is that an entry is never evicted
 /// while pinned, so a single layer's working set can transiently exceed the
 /// budget.
+/// Three quarters of a separate device pool's free bytes, the rest left for
+/// the KV cache, activations and per-call buffers; `host_budget` when the
+/// backend reports no separate pool.
+fn budget_for_device_pool(device_free: Option<usize>, host_budget: usize) -> usize {
+    device_free.map_or(host_budget, |free| free / 4 * 3)
+}
+
 #[must_use]
 pub fn adaptive_cache_budget_bytes() -> usize {
     const CAP: usize = 4 * 1024 * 1024 * 1024;
@@ -689,6 +696,19 @@ impl StreamingInkling {
         adaptive_cache_budget_bytes().saturating_sub(self.cpu_resident_f32_bytes())
     }
 
+    /// [`Self::device_cache_budget_bytes`] for a backend with a memory pool
+    /// of its own (CUDA VRAM): the cache lives there, not in host RAM, so it
+    /// is sized from that pool's free bytes instead. Unified memory keeps the
+    /// host rule. `INKWELL_INKLING_CACHE_BYTES` overrides both.
+    #[must_use]
+    pub fn device_cache_budget_bytes_for<B: ComputeBackend>(&self, backend: &B) -> usize {
+        let host = self.device_cache_budget_bytes();
+        if std::env::var_os("INKWELL_INKLING_CACHE_BYTES").is_some() {
+            return host;
+        }
+        budget_for_device_pool(backend.device_memory_free(), host)
+    }
+
     /// `(reads, bytes, wall time)` spent servicing device-cache misses since
     /// the model was opened — the disk-to-RAM leg only, with no GPU time in
     /// it. Subtract two readings to get one token's share.
@@ -1141,6 +1161,17 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    /// A backend with its own memory pool sizes the cache from that pool,
+    /// keeping a quarter free; unified memory (no pool reported) keeps the
+    /// host-RAM budget unchanged.
+    #[test]
+    fn device_pool_sizes_the_cache_and_unified_memory_keeps_the_host_budget() {
+        let gib = 1usize << 30;
+        assert_eq!(budget_for_device_pool(Some(24 * gib), 3 * gib), 18 * gib);
+        assert_eq!(budget_for_device_pool(Some(gib), 3 * gib), gib / 4 * 3);
+        assert_eq!(budget_for_device_pool(None, 3 * gib), 3 * gib);
+    }
+
     #[test]
     #[allow(clippy::cast_precision_loss)]
     fn grouped_prefill_streams_with_bounded_cache_budget() {
@@ -1459,6 +1490,12 @@ mod tests {
             "a second speculation round may not move a bit of the output"
         );
     }
+
+    // TODO: test that the real model on `CudaBackend` matches the Metal
+    // backend: same prompt, last-position logits within a stated tolerance
+    // (the quantized GEMVs sum in a different order, so not bit for bit) and
+    // the same greedy tokens. Run on a CUDA host, against logits saved from
+    // a Metal run. Until it exists, CUDA output is only known to be coherent.
 
     fn models_dir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/UD-IQ1_S")

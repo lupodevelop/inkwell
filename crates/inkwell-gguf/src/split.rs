@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::error::GgufError;
 use inkwell_bytes::GpuBytes;
@@ -66,6 +67,10 @@ pub struct ExpertSliceLocation {
 #[derive(Debug)]
 pub struct GgufSplit {
     shard_paths: Vec<PathBuf>,
+    /// One descriptor per shard, opened once: on a network filesystem an
+    /// `open` per read costs milliseconds, more than the read itself.
+    files: Vec<Arc<File>>,
+    file_lens: Vec<u64>,
     shards: Vec<GgufFile>,
     metadata: HashMap<String, GgufValue>,
     index: HashMap<String, (usize, usize)>,
@@ -103,9 +108,13 @@ impl GgufSplit {
     /// disagrees with a shard's `split.count`.
     pub fn open_shards(paths: Vec<PathBuf>) -> Result<Self, GgufError> {
         let mut shards = Vec::with_capacity(paths.len());
+        let mut files = Vec::with_capacity(paths.len());
+        let mut file_lens = Vec::with_capacity(paths.len());
         for path in &paths {
             let file = File::open(path)?;
-            shards.push(GgufFile::parse(BufReader::new(file))?);
+            file_lens.push(file.metadata()?.len());
+            shards.push(GgufFile::parse(BufReader::new(&file))?);
+            files.push(Arc::new(file));
         }
 
         // Merged metadata: first shard to declare a key wins. `split.no` is
@@ -157,10 +166,30 @@ impl GgufSplit {
 
         Ok(Self {
             shard_paths: paths,
+            files,
+            file_lens,
             shards,
             metadata,
             index,
         })
+    }
+
+    /// A `Read + Seek` view over shard `shard`, starting at offset 0. On unix
+    /// it reads through the shard's shared descriptor with `pread`, so views
+    /// never disturb each other's position; elsewhere it reopens the file.
+    #[cfg_attr(unix, allow(clippy::unnecessary_wraps))] // fallible off unix
+    fn reader(&self, shard: usize) -> Result<impl Read + Seek + use<>, GgufError> {
+        #[cfg(unix)]
+        {
+            Ok(crate::byte_quota_cache::PositionedFile {
+                file: Arc::clone(&self.files[shard]),
+                position: 0,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(File::open(&self.shard_paths[shard])?)
+        }
     }
 
     #[must_use]
@@ -217,9 +246,9 @@ impl GgufSplit {
         let tensor_ref = self
             .tensor(name)
             .ok_or_else(|| GgufError::TensorNotFound(name.to_string()))?;
-        let total_file_len = std::fs::metadata(tensor_ref.path)?.len();
+        let total_file_len = self.file_lens[tensor_ref.shard_index];
         let shard = &self.shards[tensor_ref.shard_index];
-        let mut reader = File::open(tensor_ref.path)?;
+        let mut reader = self.reader(tensor_ref.shard_index)?;
         let bytes = read_tensor_raw_span(&mut reader, shard, tensor_ref.info, total_file_len)?;
         Ok(bytes)
     }
@@ -247,9 +276,9 @@ impl GgufSplit {
             .tensor(name)
             .ok_or_else(|| GgufError::TensorNotFound(name.to_string()))?;
         let info = tensor_ref.info;
-        let total_file_len = std::fs::metadata(tensor_ref.path)?.len();
+        let total_file_len = self.file_lens[tensor_ref.shard_index];
         let shard = &self.shards[tensor_ref.shard_index];
-        let mut reader = File::open(tensor_ref.path)?;
+        let mut reader = self.reader(tensor_ref.shard_index)?;
         let (mut raw, elements) =
             crate::read_expert_slice_raw(&mut reader, shard, info, expert_index, total_file_len)?;
         trim_to_packed_len(&mut raw, info.ggml_type, elements);
@@ -291,16 +320,16 @@ impl GgufSplit {
             .ok_or_else(|| GgufError::TensorNotFound(name.to_string()))?;
         let info = tensor_ref.info;
         let elements = info.element_count();
-        // `metadata` + `File::open` + `seek` are the per-miss fixed cost;
+        // Locating the slice and positioning the reader are the per-miss fixed cost;
         // `from_reader` is the transfer. Timed apart so a profile can say
         // which of the two a change would remove (`INKWELL_ATTRIB`).
         let t_open = read_probe_at();
-        let total_file_len = std::fs::metadata(tensor_ref.path)?.len();
+        let total_file_len = self.file_lens[tensor_ref.shard_index];
         let shard = &self.shards[tensor_ref.shard_index];
         let span = tensor_byte_span(shard, info, total_file_len);
         let len = packed_or_span(info.ggml_type, elements, span);
         let alloc_len = checked_alloc_len(len, total_file_len)?;
-        let mut reader = File::open(tensor_ref.path)?;
+        let mut reader = self.reader(tensor_ref.shard_index)?;
         let abs_offset = shard.data_section_offset.saturating_add(info.offset);
         reader.seek(SeekFrom::Start(abs_offset))?;
         let open_us = read_probe_us(t_open);
@@ -328,7 +357,7 @@ impl GgufSplit {
         let location = self
             .expert_slice_location(name, expert_index)
             .ok_or_else(|| GgufError::NotExpertPacked(tensor_ref.info.shape.clone()))?;
-        let mut reader = File::open(tensor_ref.path)?;
+        let mut reader = self.reader(tensor_ref.shard_index)?;
         reader.seek(SeekFrom::Start(location.offset))?;
         let open_us = read_probe_us(t_open);
         let t_read = read_probe_at();
@@ -356,7 +385,7 @@ impl GgufSplit {
     ) -> Option<ExpertSliceLocation> {
         let tensor_ref = self.tensor(name)?;
         let info = tensor_ref.info;
-        let total_file_len = std::fs::metadata(tensor_ref.path).ok()?.len();
+        let total_file_len = self.file_lens[tensor_ref.shard_index];
         let shard = &self.shards[tensor_ref.shard_index];
         let (offset, span) = crate::expert_slice_span(shard, info, expert_index, total_file_len)?;
         let elements = info
@@ -468,7 +497,7 @@ impl GgufSplit {
             });
         }
 
-        let total_file_len = std::fs::metadata(tensor_ref.path)?.len();
+        let total_file_len = self.file_lens[tensor_ref.shard_index];
         let shard = &self.shards[tensor_ref.shard_index];
         let total_span = tensor_byte_span(shard, info, total_file_len);
         let bytes_per_row = total_span / num_rows;
@@ -482,7 +511,7 @@ impl GgufSplit {
 
         let span = bytes_per_row.saturating_mul(num_rows_wanted as u64);
         let alloc_len = checked_alloc_len(span, total_file_len)?;
-        let mut reader = File::open(tensor_ref.path)?;
+        let mut reader = self.reader(tensor_ref.shard_index)?;
         reader.seek(SeekFrom::Start(abs_offset))?;
         let mut buf = vec![0u8; alloc_len];
         reader.read_exact(&mut buf)?;
@@ -554,9 +583,9 @@ impl GgufSplit {
             .ok_or_else(|| GgufError::TensorNotFound(name.to_string()))?;
         let info = tensor_ref.info;
         let ggml_type = info.ggml_type;
-        let total_file_len = std::fs::metadata(tensor_ref.path)?.len();
+        let total_file_len = self.file_lens[tensor_ref.shard_index];
         let shard = &self.shards[tensor_ref.shard_index];
-        let mut reader = File::open(tensor_ref.path)?;
+        let mut reader = self.reader(tensor_ref.shard_index)?;
         let (raw, elements) =
             crate::read_expert_slice_raw(&mut reader, shard, info, expert_index, total_file_len)?;
         dequantize(ggml_type, &raw, elements)

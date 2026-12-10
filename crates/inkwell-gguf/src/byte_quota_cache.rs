@@ -51,9 +51,9 @@ pub struct ReadBatchStats {
 /// can read different expert slices without opening a new descriptor or
 /// racing on `seek`.
 #[cfg(unix)]
-struct PositionedFile {
-    file: Arc<File>,
-    position: u64,
+pub(crate) struct PositionedFile {
+    pub(crate) file: Arc<File>,
+    pub(crate) position: u64,
 }
 
 #[cfg(unix)]

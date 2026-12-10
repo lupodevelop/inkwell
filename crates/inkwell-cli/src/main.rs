@@ -14,7 +14,7 @@
 //! inkwell(inkling)› Qual è la capitale della Francia?
 //! ```
 
-#[cfg(all(feature = "model-inkling", target_os = "macos"))]
+#[cfg(feature = "model-inkling")]
 use std::cell::RefCell;
 use std::io::{IsTerminal, Write};
 use std::time::Instant;
@@ -25,11 +25,11 @@ use inkwell_cli::repl_input;
 use inkwell_cli::session_file;
 use inkwell_cli::spinner::{Spinner, SpinnerKind};
 use inkwell_cli::splash;
-#[cfg(all(feature = "model-inkling", target_os = "macos"))]
+#[cfg(feature = "model-inkling")]
 use inkwell_cli::stats::gib;
 use inkwell_cli::stats::{RssTracker, TurnStats, bytes_human, kb, physical_ram_bytes};
 
-#[cfg(all(feature = "model-inkling", target_os = "macos"))]
+#[cfg(feature = "model-inkling")]
 use inkwell_cli::inkling::{InklingSession, Section};
 #[cfg(all(feature = "model-northmini", target_os = "macos"))]
 use inkwell_cli::northmini::{self, MAX_CONTEXT_TOKENS, NorthMiniSession};
@@ -91,7 +91,7 @@ enum Loaded {
     None,
     #[cfg(all(feature = "model-northmini", target_os = "macos"))]
     NorthMini(Box<NorthMiniSession>),
-    #[cfg(all(feature = "model-inkling", target_os = "macos"))]
+    #[cfg(feature = "model-inkling")]
     Inkling(Box<InklingSession>),
 }
 
@@ -101,7 +101,7 @@ impl Loaded {
             Self::None => "-",
             #[cfg(all(feature = "model-northmini", target_os = "macos"))]
             Self::NorthMini(_) => ModelKind::NorthMini.label(),
-            #[cfg(all(feature = "model-inkling", target_os = "macos"))]
+            #[cfg(feature = "model-inkling")]
             Self::Inkling(_) => ModelKind::Inkling.label(),
         }
     }
@@ -317,7 +317,7 @@ impl Repl {
             Loaded::None => return,
             #[cfg(all(feature = "model-northmini", target_os = "macos"))]
             Loaded::NorthMini(session) => session.shutdown(), // frees the persistent GPU KV cache
-            #[cfg(all(feature = "model-inkling", target_os = "macos"))]
+            #[cfg(feature = "model-inkling")]
             Loaded::Inkling(session) => session.shutdown(), // frees the device cache's buffers
         }
         // Dropping the session drops its backend, and with it every Metal
@@ -344,7 +344,7 @@ impl Repl {
         }
     }
 
-    #[cfg(all(feature = "model-inkling", target_os = "macos"))]
+    #[cfg(feature = "model-inkling")]
     fn load_inkling(&mut self) {
         let path = inkwell_cli::inkling::default_gguf_path();
         if !path.exists() {
@@ -382,11 +382,9 @@ impl Repl {
         }
     }
 
-    #[cfg(not(all(feature = "model-inkling", target_os = "macos")))]
+    #[cfg(not(feature = "model-inkling"))]
     fn load_inkling(&mut self) {
-        self.error(
-            "Inkling is not in this build (needs the `model-inkling` feature on macOS/Metal)",
-        );
+        self.error("Inkling is not in this build (needs the `model-inkling` feature)");
     }
 
     #[cfg(all(feature = "model-northmini", target_os = "macos"))]
@@ -445,13 +443,13 @@ impl Repl {
         if let Loaded::NorthMini(session) = &mut self.loaded {
             session.set_max_new_tokens(n);
         }
-        #[cfg(all(feature = "model-inkling", target_os = "macos"))]
+        #[cfg(feature = "model-inkling")]
         if let Loaded::Inkling(session) = &mut self.loaded {
             session.set_max_new_tokens(n);
         }
-        #[cfg(not(all(
-            any(feature = "model-inkling", feature = "model-northmini"),
-            target_os = "macos"
+        #[cfg(not(any(
+            feature = "model-inkling",
+            all(feature = "model-northmini", target_os = "macos")
         )))]
         let _ = n;
         println!("{}", self.paint.dim(&cap_label(cap)));
@@ -471,7 +469,7 @@ impl Repl {
                     self.paint.red(&format!("reset conversation: {error}"))
                 ),
             },
-            #[cfg(all(feature = "model-inkling", target_os = "macos"))]
+            #[cfg(feature = "model-inkling")]
             Loaded::Inkling(session) => {
                 if session.is_chat() {
                     session.reset_conversation();
@@ -513,7 +511,7 @@ impl Repl {
             }
             #[cfg(all(feature = "model-northmini", target_os = "macos"))]
             Loaded::NorthMini(session) => session.to_session_file(),
-            #[cfg(all(feature = "model-inkling", target_os = "macos"))]
+            #[cfg(feature = "model-inkling")]
             Loaded::Inkling(session) => session.to_session_file(),
         };
         let path = match session_file::path_for(self.loaded.label(), name) {
@@ -595,7 +593,7 @@ impl Repl {
             Loaded::None => return,
             #[cfg(all(feature = "model-northmini", target_os = "macos"))]
             Loaded::NorthMini(session) => session.load_session_file(&file),
-            #[cfg(all(feature = "model-inkling", target_os = "macos"))]
+            #[cfg(feature = "model-inkling")]
             Loaded::Inkling(session) => session.load_session_file(&file),
         };
         match outcome {
@@ -667,7 +665,7 @@ impl Repl {
             }
             #[cfg(all(feature = "model-northmini", target_os = "macos"))]
             Loaded::NorthMini(_) => self.prompt_northmini(text),
-            #[cfg(all(feature = "model-inkling", target_os = "macos"))]
+            #[cfg(feature = "model-inkling")]
             Loaded::Inkling(_) => self.prompt_inkling(text),
         }
     }
@@ -723,7 +721,7 @@ impl Repl {
         self.print_stats_line(stats, &extra);
     }
 
-    #[cfg(all(feature = "model-inkling", target_os = "macos"))]
+    #[cfg(feature = "model-inkling")]
     fn prompt_inkling(&mut self, text: &str) {
         // A Ctrl-C from before this turn must not kill it on the first token.
         interrupt::reset();
@@ -821,9 +819,9 @@ impl Repl {
 /// What to append to the stats line when a turn ended for anything other
 /// than the model deciding it was done. An interrupted turn is closed like
 /// any other — the note is the only trace it leaves.
-#[cfg(all(
-    any(feature = "model-inkling", feature = "model-northmini"),
-    target_os = "macos"
+#[cfg(any(
+    feature = "model-inkling",
+    all(feature = "model-northmini", target_os = "macos")
 ))]
 fn stop_note(reason: inkwell_chat::StopReason) -> &'static str {
     use inkwell_chat::StopReason;
