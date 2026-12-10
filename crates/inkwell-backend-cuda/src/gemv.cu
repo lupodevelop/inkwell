@@ -36,3 +36,14 @@ extern "C" __global__ void matvec_exact_f32(const float* x, const float* w, floa
     }
     if (row0 + lane < n) y[row0 + lane] = acc;
 }
+
+// In place: gate[i] = silu(gate[i]) * up[i], silu(g) = g / (1 + exp(-g)) as
+// in inkwell_core::silu. `expf` can differ from the host's `exp` in the
+// last bit, so this matches the host to rounding, not bit for bit.
+extern "C" __global__ void swiglu_f32(float* gate, const float* up, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) {
+        float g = gate[i];
+        gate[i] = g / (1.0f + expf(-g)) * up[i];
+    }
+}

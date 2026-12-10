@@ -17,7 +17,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use cudarc::driver::{
-    CudaContext, CudaFunction, CudaSlice, CudaStream, LaunchConfig, PushKernelArg,
+    CudaContext, CudaFunction, CudaSlice, CudaStream, CudaView, CudaViewMut, LaunchConfig,
+    PushKernelArg,
 };
 use cudarc::nvrtc::compile_ptx;
 
@@ -62,6 +63,7 @@ pub struct CudaBackend {
     stream: Arc<CudaStream>,
     gemv_fn: CudaFunction,
     exact_fn: CudaFunction,
+    swiglu_fn: CudaFunction,
     quant_fns: Vec<CudaFunction>,
     buffers: HashMap<u64, Buffer>,
     next_handle: u64,
@@ -112,6 +114,7 @@ impl CudaBackend {
         let dense = load(KERNEL_SOURCE);
         let gemv_fn = function(&dense, "gemv_f32");
         let exact_fn = function(&dense, "matvec_exact_f32");
+        let swiglu_fn = function(&dense, "swiglu_f32");
         let quant = load(QUANT_KERNEL_SOURCE);
         let quant_fns = QUANT_KERNELS
             .iter()
@@ -130,6 +133,7 @@ impl CudaBackend {
             stream,
             gemv_fn,
             exact_fn,
+            swiglu_fn,
             quant_fns,
             buffers: HashMap::new(),
             next_handle: 0,
@@ -141,6 +145,61 @@ impl CudaBackend {
         self.next_handle += 1;
         self.buffers.insert(handle, buffer);
         DeviceHandle(handle)
+    }
+
+    /// Queues the fused quantized GEMV `y[r] = W · x[r]` for `rows` input
+    /// rows of length `k_dim`, without synchronizing. `weights` must be a
+    /// packed buffer from `upload_quantized`.
+    fn launch_quant(
+        &self,
+        weights: DeviceHandle,
+        x: &CudaView<f32>,
+        y: &mut CudaViewMut<f32>,
+        rows: usize,
+        k_dim: usize,
+    ) -> Result<(), BackendError> {
+        let Buffer::Quant {
+            kernel,
+            bytes,
+            elements,
+        } = self.buffer(weights)?
+        else {
+            return Err(BackendError::Compute(format!(
+                "handle {} is not a packed quantized buffer",
+                weights.0
+            )));
+        };
+        let n = output_rows(usize::try_from(*elements).map_err(compute_err)?, k_dim)?;
+        if x.len() != rows * k_dim || y.len() != rows * n {
+            return Err(BackendError::Compute(format!(
+                "quantized GEMV shapes: x {} y {} for rows {rows}, k {k_dim}, n {n}",
+                x.len(),
+                y.len()
+            )));
+        }
+        let shared = to_u32((k_dim + k_dim / 32) * size_of::<f32>(), "k_dim")?;
+        if shared > QUANT_MAX_SHARED_BYTES {
+            return Err(BackendError::Compute(format!(
+                "k_dim {k_dim} needs {shared} bytes of shared memory, over {QUANT_MAX_SHARED_BYTES}"
+            )));
+        }
+        let cfg = LaunchConfig {
+            grid_dim: (
+                to_u32(n, "n")?.div_ceil(QUANT_WARPS_PER_BLOCK),
+                to_u32(rows, "rows")?,
+                1,
+            ),
+            block_dim: (32 * QUANT_WARPS_PER_BLOCK, 1, 1),
+            shared_mem_bytes: shared,
+        };
+        let (k, n_i32) = (to_i32(k_dim, "k_dim")?, to_i32(n, "n")?);
+        let mut launch = self.stream.launch_builder(&self.quant_fns[*kernel]);
+        launch.arg(x).arg(bytes).arg(y).arg(&k).arg(&n_i32);
+        unsafe { launch.launch(cfg) }.map(drop).map_err(compute_err)
+    }
+
+    fn is_packed(&self, handle: DeviceHandle) -> bool {
+        matches!(self.buffers.get(&handle.0), Some(Buffer::Quant { .. }))
     }
 
     fn buffer(&self, handle: DeviceHandle) -> Result<&Buffer, BackendError> {
@@ -275,11 +334,10 @@ impl ComputeBackend for CudaBackend {
             )));
         }
         let x_dev = self.stream.clone_htod(input).map_err(compute_err)?;
-        let k = to_i32(k_dim, "k_dim")?;
         match self.buffer(weights)? {
             Buffer::F32(w) => {
                 let n = output_rows(w.len(), k_dim)?;
-                let n_i32 = to_i32(n, "n")?;
+                let (k, n_i32) = (to_i32(k_dim, "k_dim")?, to_i32(n, "n")?);
                 let mut y_dev: CudaSlice<f32> =
                     self.stream.alloc_zeros(rows * n).map_err(compute_err)?;
                 // gemv_f32 has no batch axis: one launch per input row, on views.
@@ -298,42 +356,80 @@ impl ComputeBackend for CudaBackend {
                 }
                 self.stream.clone_dtoh(&y_dev).map_err(compute_err)
             }
-            Buffer::Quant {
-                kernel,
-                bytes,
-                elements,
-            } => {
+            Buffer::Quant { elements, .. } => {
                 let elements = usize::try_from(*elements).map_err(compute_err)?;
                 let n = output_rows(elements, k_dim)?;
-                let n_i32 = to_i32(n, "n")?;
-                let shared = to_u32((k_dim + k_dim / 32) * size_of::<f32>(), "k_dim")?;
-                if shared > QUANT_MAX_SHARED_BYTES {
-                    return Err(BackendError::Compute(format!(
-                        "k_dim {k_dim} needs {shared} bytes of shared memory, over {QUANT_MAX_SHARED_BYTES}"
-                    )));
-                }
                 let mut y_dev: CudaSlice<f32> =
                     self.stream.alloc_zeros(rows * n).map_err(compute_err)?;
-                let cfg = LaunchConfig {
-                    grid_dim: (
-                        to_u32(n, "n")?.div_ceil(QUANT_WARPS_PER_BLOCK),
-                        to_u32(rows, "rows")?,
-                        1,
-                    ),
-                    block_dim: (32 * QUANT_WARPS_PER_BLOCK, 1, 1),
-                    shared_mem_bytes: shared,
-                };
-                let mut launch = self.stream.launch_builder(&self.quant_fns[*kernel]);
-                launch
-                    .arg(&x_dev)
-                    .arg(bytes)
-                    .arg(&mut y_dev)
-                    .arg(&k)
-                    .arg(&n_i32);
-                unsafe { launch.launch(cfg) }.map_err(compute_err)?;
+                self.launch_quant(
+                    weights,
+                    &x_dev.slice(..),
+                    &mut y_dev.slice_mut(..),
+                    rows,
+                    k_dim,
+                )?;
                 self.stream.clone_dtoh(&y_dev).map_err(compute_err)
             }
         }
+    }
+
+    fn moe_experts_fused_eligible_format(
+        &self,
+        gate: GgmlType,
+        up: GgmlType,
+        down: GgmlType,
+    ) -> bool {
+        [gate, up, down]
+            .iter()
+            .all(|t| QUANT_KERNELS.iter().any(|(k, _)| k == t))
+    }
+
+    /// Every expert's gate/up GEMVs, `SwiGLU` and down GEMV queued on the
+    /// stream back to back, with one input upload and one readback for the
+    /// whole set; intermediates never leave the device.
+    fn moe_experts_fused(
+        &mut self,
+        experts: &[(DeviceHandle, DeviceHandle, DeviceHandle)],
+        input: &[f32],
+        input_dim: usize,
+        intermediate_dim: usize,
+        output_dim: usize,
+    ) -> Result<Option<Vec<Vec<f32>>>, BackendError> {
+        if experts
+            .iter()
+            .any(|&(g, u, d)| !(self.is_packed(g) && self.is_packed(u) && self.is_packed(d)))
+        {
+            return Ok(None);
+        }
+        let x = self.stream.clone_htod(input).map_err(compute_err)?;
+        let mut gate: CudaSlice<f32> = self
+            .stream
+            .alloc_zeros(intermediate_dim)
+            .map_err(compute_err)?;
+        let mut up: CudaSlice<f32> = self
+            .stream
+            .alloc_zeros(intermediate_dim)
+            .map_err(compute_err)?;
+        let mut out: CudaSlice<f32> = self
+            .stream
+            .alloc_zeros(experts.len() * output_dim)
+            .map_err(compute_err)?;
+        let n_i32 = to_i32(intermediate_dim, "intermediate_dim")?;
+        let act_cfg = LaunchConfig::for_num_elems(to_u32(intermediate_dim, "intermediate_dim")?);
+        for (e, &(g, u, d)) in experts.iter().enumerate() {
+            self.launch_quant(g, &x.slice(..), &mut gate.slice_mut(..), 1, input_dim)?;
+            self.launch_quant(u, &x.slice(..), &mut up.slice_mut(..), 1, input_dim)?;
+            // SwiGLU in place: gate <- silu(gate) * up.
+            let mut launch = self.stream.launch_builder(&self.swiglu_fn);
+            launch.arg(&mut gate).arg(&up).arg(&n_i32);
+            unsafe { launch.launch(act_cfg) }.map_err(compute_err)?;
+            let mut row = out.slice_mut(e * output_dim..(e + 1) * output_dim);
+            self.launch_quant(d, &gate.slice(..), &mut row, 1, intermediate_dim)?;
+        }
+        let flat = self.stream.clone_dtoh(&out).map_err(compute_err)?;
+        Ok(Some(
+            flat.chunks_exact(output_dim).map(<[f32]>::to_vec).collect(),
+        ))
     }
 
     fn align_requirements(&self) -> AlignSpec {
@@ -488,6 +584,57 @@ mod tests {
                 "row {i}: {} vs {want}",
                 got[i]
             );
+        }
+    }
+
+    /// The fused expert path must equal the unfused one built from the same
+    /// handles: gate and up GEMVs, host `SwiGLU`, down GEMV. Only `SwiGLU`'s
+    /// `exp` differs between host and device, hence a tolerance.
+    #[test]
+    #[ignore = "requires a real CUDA device"]
+    fn moe_experts_fused_matches_unfused_expert_body() {
+        let mut backend = CudaBackend::new();
+        let (d, inter) = (512, 256);
+        let upload = |backend: &mut CudaBackend, ty: GgmlType, elements: usize, seed: u64| {
+            let raw = random_blocks(ty, elements / 256, seed);
+            backend
+                .upload_quantized(ty, Arc::new(GpuBytes::from_slice(&raw)), elements as u64)
+                .unwrap()
+        };
+        let (g, u, dn) = (GgmlType::Iq1S, GgmlType::Iq2Xxs, GgmlType::Iq3Xxs);
+        assert!(backend.moe_experts_fused_eligible_format(g, u, dn));
+        assert!(!backend.moe_experts_fused_eligible_format(g, u, GgmlType::F16));
+        let experts: Vec<_> = (0..3)
+            .map(|e| {
+                (
+                    upload(&mut backend, g, inter * d, 10 + e),
+                    upload(&mut backend, u, inter * d, 20 + e),
+                    upload(&mut backend, dn, d * inter, 30 + e),
+                )
+            })
+            .collect();
+        let x: Vec<f32> = pseudo_random_bytes(d, 3)
+            .iter()
+            .map(|&b| f32::from(b) / 128.0 - 1.0)
+            .collect();
+
+        let fused = backend
+            .moe_experts_fused(&experts, &x, d, inter, d)
+            .unwrap()
+            .expect("eligible formats are fused");
+        assert_eq!(fused.len(), experts.len());
+        for (e, &(gate, up, down)) in experts.iter().enumerate() {
+            let act = inkwell_core::swiglu(
+                &backend.matvec(gate, &x).unwrap(),
+                &backend.matvec(up, &x).unwrap(),
+            );
+            let want = backend.matvec(down, &act).unwrap();
+            for (i, (&got, &want)) in fused[e].iter().zip(&want).enumerate() {
+                assert!(
+                    (got - want).abs() <= 1e-4 * want.abs().max(1.0),
+                    "expert {e} out {i}: {got} vs {want}"
+                );
+            }
         }
     }
 }
